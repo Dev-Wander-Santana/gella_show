@@ -1,0 +1,53 @@
+rules_version = '2';
+
+// Regras de segurança do Gella Show.
+// - Admin: documento em admins/{uid} (criado à mão no console).
+// - Funcionário: só lê o próprio cadastro, as próprias compras e pagamentos.
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function logado() {
+      return request.auth != null;
+    }
+
+    function ehAdmin() {
+      return logado() && exists(/databases/$(database)/documents/admins/$(request.auth.uid));
+    }
+
+    match /admins/{uid} {
+      allow get: if logado() && request.auth.uid == uid;
+      allow list, write: if false;
+    }
+
+    // Login por "PIN de acesso" (telefone). Só dá para consultar um telefone
+    // exato; não dá para listar todos.
+    match /acessos/{telefone} {
+      allow get: if true;
+      allow list, write: if ehAdmin();
+    }
+
+    match /produtos/{id} {
+      allow read: if logado();
+      allow write: if ehAdmin();
+    }
+
+    match /funcionarios/{uid} {
+      allow get: if ehAdmin() || (logado() && request.auth.uid == uid);
+      allow list, write: if ehAdmin();
+    }
+
+    match /vendas/{id} {
+      allow read: if ehAdmin() || (logado() && resource.data.funcionarioId == request.auth.uid);
+      allow write: if ehAdmin();
+    }
+
+    match /pagamentos/{id} {
+      allow read: if ehAdmin() || (logado() && resource.data.funcionarioId == request.auth.uid);
+      allow write: if ehAdmin();
+    }
+
+    match /movimentacoes_estoque/{id} {
+      allow read, write: if ehAdmin();
+    }
+  }
+}

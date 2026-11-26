@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "1050480876531",
+    "project_id": "gella-show",
+    "storage_bucket": "gella-show.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:1050480876531:android:c2017696e8f0307943d086",
+        "android_client_info": {
+          "package_name": "br.com.gellashow.gella_show"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDRqKzYHgypsqeyAfIXh_Ro01zmcmdH2xU"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
