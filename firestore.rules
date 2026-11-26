@@ -1,53 +1,215 @@
 rules_version = '2';
 
-// Regras de segurança do Gella Show.
-// - Admin: documento em admins/{uid} (criado à mão no console).
-// - Funcionário: só lê o próprio cadastro, as próprias compras e pagamentos.
+// Regras de segurança do Gella Show — princípio do menor privilégio.
+//  - Administrador: documento em admins/{uid} (criado só pelo console) E e-mail verificado.
+//  - Funcionário: lê apenas o próprio cadastro, as próprias compras e pagamentos.
+//  - Ninguém consegue se promover a administrador (admins/ não aceita escrita).
+//  - Registro de atividades e histórico de estoque não podem ser alterados nem apagados.
 service cloud.firestore {
   match /databases/{database}/documents {
+
+    // ------------------------------------------------------------ funções
 
     function logado() {
       return request.auth != null;
     }
 
-    function ehAdmin() {
-      return logado() && exists(/databases/$(database)/documents/admins/$(request.auth.uid));
+    function dono(uid) {
+      return logado() && request.auth.uid == uid;
     }
 
+    function ehAdmin() {
+      return logado()
+        && request.auth.token.email_verified == true
+        && exists(/databases/$(database)/documents/admins/$(request.auth.uid));
+    }
+
+    function novo() {
+      return request.resource.data;
+    }
+
+    function horaDoServidor(campo) {
+      return novo()[campo] == request.time;
+    }
+
+    function inteiroNaoNegativo(v) {
+      return v is int && v >= 0;
+    }
+
+    function textoEntre(v, min, max) {
+      return v is string && v.size() >= min && v.size() <= max;
+    }
+
+    // Funcionário sem dívida (permite excluir a própria conta e os dados).
+    function semDivida() {
+      return get(/databases/$(database)/documents/funcionarios/$(request.auth.uid)).data.saldoCentavos == 0;
+    }
+
+    // Estado da venda coerente com o valor pago (ciclo de vida).
+    function statusValido(d) {
+      return (d.status == 'aberta' && d.pagoCentavos == 0 && d.quitada == false)
+        || (d.status == 'parcial' && d.pagoCentavos > 0 && d.pagoCentavos < d.totalCentavos && d.quitada == false)
+        || (d.status == 'quitada' && d.pagoCentavos == d.totalCentavos && d.quitada == true);
+    }
+
+    // ------------------------------------------------------------ admins
+
     match /admins/{uid} {
-      allow get: if logado() && request.auth.uid == uid;
+      allow get: if dono(uid);
       allow list, write: if false;
     }
 
-    // Login por "PIN de acesso" (telefone). Só dá para consultar um telefone
-    // exato; não dá para listar todos.
+    // ------------------------------------------------------------ acessos
+    // Login por "PIN de acesso": só dá para consultar um telefone exato.
+
     match /acessos/{telefone} {
       allow get: if true;
-      allow list, write: if ehAdmin();
+      allow list: if ehAdmin();
+      allow create, update: if ehAdmin()
+        && telefone.matches('^[0-9]{10,11}$')
+        && novo().keys().hasOnly(['email', 'funcionarioId'])
+        && novo().email is string && novo().funcionarioId is string;
+      allow delete: if ehAdmin()
+        || (logado() && resource.data.funcionarioId == request.auth.uid && semDivida());
     }
+
+    // ------------------------------------------------------------ produtos
 
     match /produtos/{id} {
       allow read: if logado();
-      allow write: if ehAdmin();
+      allow create: if ehAdmin()
+        && novo().keys().hasOnly(['nome', 'categoria', 'precoCentavos', 'estoque', 'ativo', 'ordem', 'criadoEm'])
+        && textoEntre(novo().nome, 2, 60)
+        && textoEntre(novo().categoria, 1, 40)
+        && novo().precoCentavos is int && novo().precoCentavos > 0 && novo().precoCentavos <= 100000
+        && novo().estoque == 0
+        && novo().ativo is bool
+        && horaDoServidor('criadoEm');
+      allow update: if ehAdmin()
+        && novo().keys().hasOnly(['nome', 'categoria', 'precoCentavos', 'estoque', 'ativo', 'ordem', 'criadoEm'])
+        && textoEntre(novo().nome, 2, 60)
+        && novo().precoCentavos is int && novo().precoCentavos > 0 && novo().precoCentavos <= 100000
+        && inteiroNaoNegativo(novo().estoque);   // estoque nunca negativo
+      allow delete: if false;                    // produtos são desativados, não apagados
     }
 
+    // ------------------------------------------------------- funcionarios
+
     match /funcionarios/{uid} {
-      allow get: if ehAdmin() || (logado() && request.auth.uid == uid);
-      allow list, write: if ehAdmin();
+      allow get: if ehAdmin() || dono(uid);
+      allow list: if ehAdmin();
+      allow create: if ehAdmin()
+        && novo().keys().hasOnly(['nome', 'telefone', 'email', 'compradoCentavos', 'pagoCentavos',
+                                  'saldoCentavos', 'unidadesPendentes', 'ativo', 'criadoEm'])
+        && textoEntre(novo().nome, 2, 60)
+        && novo().telefone.matches('^[0-9]{10,11}$')
+        && novo().compradoCentavos == 0 && novo().pagoCentavos == 0
+        && novo().saldoCentavos == 0 && novo().unidadesPendentes == 0
+        && novo().ativo == true
+        && horaDoServidor('criadoEm');
+      allow update: if ehAdmin()
+        && novo().keys().hasOnly(['nome', 'telefone', 'email', 'compradoCentavos', 'pagoCentavos',
+                                  'saldoCentavos', 'unidadesPendentes', 'ativo', 'criadoEm'])
+        && novo().email == resource.data.email
+        && textoEntre(novo().nome, 2, 60)
+        && novo().telefone.matches('^[0-9]{10,11}$')
+        && inteiroNaoNegativo(novo().compradoCentavos)
+        && inteiroNaoNegativo(novo().pagoCentavos)
+        && inteiroNaoNegativo(novo().saldoCentavos)
+        && inteiroNaoNegativo(novo().unidadesPendentes)
+        && novo().saldoCentavos == novo().compradoCentavos - novo().pagoCentavos;
+      // Exclusão só pelo próprio funcionário e sem dívida (LGPD).
+      allow delete: if dono(uid) && resource.data.saldoCentavos == 0;
     }
+
+    // ------------------------------------------------------------- vendas
 
     match /vendas/{id} {
       allow read: if ehAdmin() || (logado() && resource.data.funcionarioId == request.auth.uid);
-      allow write: if ehAdmin();
+      allow create: if ehAdmin()
+        && novo().keys().hasOnly(['funcionarioId', 'funcionarioNome', 'data', 'criadoEm', 'itens',
+                                  'totalCentavos', 'pagoCentavos', 'unidades', 'quitada', 'status'])
+        && exists(/databases/$(database)/documents/funcionarios/$(novo().funcionarioId))
+        && get(/databases/$(database)/documents/funcionarios/$(novo().funcionarioId)).data.ativo == true
+        && novo().itens is list && novo().itens.size() > 0 && novo().itens.size() <= 50
+        && novo().totalCentavos is int && novo().totalCentavos > 0
+        && novo().unidades is int && novo().unidades > 0
+        && novo().data is timestamp
+        && novo().status == 'aberta'          // toda venda nasce "em aberto"
+        && statusValido(novo())
+        && horaDoServidor('criadoEm');
+      allow update: if ehAdmin()
+        && novo().keys().hasOnly(['funcionarioId', 'funcionarioNome', 'data', 'criadoEm', 'editadaEm', 'itens',
+                                  'totalCentavos', 'pagoCentavos', 'unidades', 'quitada', 'status'])
+        && novo().funcionarioId == resource.data.funcionarioId
+        && inteiroNaoNegativo(novo().pagoCentavos)
+        && novo().pagoCentavos <= novo().totalCentavos
+        // vendas antigas (sem "status") podem ter só o nome atualizado
+        && (!('status' in novo().keys()) || statusValido(novo()))
+        // venda com pagamento não pode ter itens/valor alterados
+        && (resource.data.pagoCentavos == 0 || novo().totalCentavos == resource.data.totalCentavos);
+      allow delete: if (ehAdmin() && resource.data.pagoCentavos == 0)
+        || (logado() && resource.data.funcionarioId == request.auth.uid && semDivida());
     }
+
+    // ---------------------------------------------------------- pagamentos
 
     match /pagamentos/{id} {
       allow read: if ehAdmin() || (logado() && resource.data.funcionarioId == request.auth.uid);
-      allow write: if ehAdmin();
+      allow create: if ehAdmin()
+        && novo().keys().hasOnly(['funcionarioId', 'funcionarioNome', 'data', 'criadoEm', 'obs', 'itens',
+                                  'totalCentavos', 'unidades'])
+        && novo().itens is list && novo().itens.size() > 0
+        && novo().totalCentavos is int && novo().totalCentavos > 0
+        && novo().unidades is int && novo().unidades > 0
+        && textoEntre(novo().obs, 0, 200)
+        && novo().data is timestamp
+        && horaDoServidor('criadoEm');
+      allow update: if false;                  // editar = excluir + lançar de novo
+      allow delete: if ehAdmin()
+        || (logado() && resource.data.funcionarioId == request.auth.uid && semDivida());
     }
 
+    // ----------------------------------------------- movimentações de estoque
+
     match /movimentacoes_estoque/{id} {
-      allow read, write: if ehAdmin();
+      allow read: if ehAdmin();
+      allow create: if ehAdmin()
+        && novo().tipo in ['entrada', 'venda', 'estorno', 'edicao', 'ajuste']
+        && novo().qtd is int
+        && horaDoServidor('criadoEm');
+      allow update, delete: if false;          // histórico imutável
+    }
+
+    // --------------------------------------------- registro de atividades
+
+    match /atividades/{id} {
+      allow read: if ehAdmin();
+      allow create: if logado()
+        && novo().keys().hasOnly(['uid', 'acao', 'entidade', 'entidadeId', 'detalhe', 'data'])
+        && novo().uid == request.auth.uid
+        && textoEntre(novo().acao, 1, 40)
+        && textoEntre(novo().entidade, 1, 40)
+        && textoEntre(novo().detalhe, 0, 300)
+        && horaDoServidor('data');
+      allow update, delete: if false;          // ninguém altera nem apaga
+    }
+
+    // -------------------------------------------- consentimento (LGPD)
+
+    match /consentimentos/{uid} {
+      allow get: if dono(uid) || ehAdmin();
+      allow create: if dono(uid)
+        && novo().keys().hasOnly(['analytics', 'crashlytics', 'versaoPolitica', 'aceitoEm', 'atualizadoEm'])
+        && novo().analytics is bool && novo().crashlytics is bool
+        && textoEntre(novo().versaoPolitica, 1, 10)
+        && horaDoServidor('aceitoEm') && horaDoServidor('atualizadoEm');
+      allow update: if dono(uid)
+        && novo().keys().hasOnly(['analytics', 'crashlytics', 'versaoPolitica', 'aceitoEm', 'atualizadoEm'])
+        && novo().analytics is bool && novo().crashlytics is bool
+        && novo().aceitoEm == resource.data.aceitoEm
+        && horaDoServidor('atualizadoEm');
+      allow delete: if dono(uid);
     }
   }
 }

@@ -1,117 +1,144 @@
-# Gella Show – Controle de vendas fiado
+# Gella Show – Controle de vendas fiado (v1.1.0)
 
-App Flutter (Android + Web) com Firebase (Authentication + Firestore).
+App Flutter (Android + Web) com Firebase: Authentication, Cloud Firestore, Crashlytics, Analytics e Performance Monitoring.
 
-- **Funcionário**: entra com o **PIN de acesso** (que é o telefone dele) e vê quanto já comprou, quanto já pagou e o que ainda deve, picolé por picolé.
-- **Admin**: cadastra picolés e estoque, lança vendas fiado, registra pagamentos por unidade, edita/exclui lançamentos e acompanha o painel com gráficos.
+- **Funcionário:** entra com o **PIN de acesso** (o telefone dele) e vê quanto comprou, quanto pagou e o que ainda deve, picolé por picolé.
+- **Administrador:** entra com e-mail/senha (com verificação de e-mail) ou com Google. Ele:
+  - cadastra picolés e lança entradas de estoque;
+  - lança vendas fiado e registra pagamentos por unidade;
+  - edita e exclui lançamentos;
+  - vê o painel e o registro de atividades.
 
 ---
 
-## 1. Instalar as ferramentas (uma vez só)
+## Arquitetura (MVVM em camadas)
 
-1. Flutter: https://docs.flutter.dev/get-started/install
-2. Node.js (para o Firebase CLI): https://nodejs.org
-3. No terminal:
-   ```bash
+```
+lib/
+├── main.dart                 Inicialização + injeção de dependências (Provider)
+├── firebase_options.dart     Gerado pelo flutterfire configure
+├── dominio/                  Regras de negócio puras (sem Flutter, sem Firebase)
+│   ├── modelos.dart          Modelos imutáveis (Produto, Venda, Pagamento…)
+│   ├── erros.dart            ErroNegocio (mensagem para o usuário)
+│   └── regras/
+│       ├── ciclo_venda.dart       Estados da venda e transições permitidas
+│       ├── montagem_venda.dart    Venda nova/edição: preço do dia e estoque
+│       ├── alocacao_pagamento.dart Pagamento por unidade (FIFO) e estorno
+│       ├── validacoes.dart        Validação de formulários
+│       └── indicadores.dart       Cálculos do painel
+├── dados/                    Camada de dados
+│   ├── repositorios.dart     CONTRATOS (classes abstratas)
+│   ├── servicos/observabilidade.dart  Crashlytics/Analytics/Performance (abstrato + Firebase)
+│   └── firestore/            Implementações com Firebase
+│       ├── infra.dart        Conversores, tradução de erros, retentativa com backoff+jitter,
+│       │                     ExecutorAtomico (transação online / lote offline)
+│       ├── auth_firebase.dart
+│       └── repositorios_firestore.dart
+└── ui/                       Camada de interface
+    ├── comum/                ViewModel base, lista paginada, componentes, estados de tela
+    ├── inicio/               Portão, login, verificação de e-mail
+    ├── privacidade/          Política, consentimento LGPD, configurações
+    ├── admin/                Painel, vendas, pagamentos, funcionários, produtos, atividades
+    └── funcionario/          Extrato do funcionário
+```
+
+**Fluxo unidirecional:**
+
+1. A **View** chama um método da **ViewModel**.
+2. A ViewModel chama o **repositório abstrato**.
+3. O repositório aplica as **regras do domínio** e grava no Firestore.
+4. O Firestore emite a mudança em tempo real, a ViewModel atualiza o estado e a View redesenha.
+
+**Ninguém acima da camada de dados conhece o Firebase:** os testes trocam os repositórios por *fakes* (`test/fakes.dart`) sem alterar nenhuma tela.
+
+---
+
+## Instalação (primeira vez)
+
+Veja as etapas detalhadas no histórico do projeto. O resumo:
+
+1. Instale o Flutter, o Git, o Node.js e o Android Studio. Rode `flutter doctor`.
+2. Instale as ferramentas do Firebase:
+   ```
    npm install -g firebase-tools
    dart pub global activate flutterfire_cli
-   firebase login
+   ```
+3. Na pasta do projeto:
+   ```
+   flutter pub get
+   flutterfire configure
+   ```
+   O `flutterfire configure` adiciona também o plugin do Crashlytics no Android.
+
+## Configuração no console do Firebase
+
+1. **Authentication → Método de login:** ative **E-mail/senha** e **Google**.
+2. **Google no Android:** em Configurações do projeto → seu app Android → **Adicionar impressão digital**, coloque o **SHA-1**. Para obter o SHA-1:
+   ```
+   cd android
+   ./gradlew signingReport
+   ```
+3. **Analytics:** em Configurações do projeto → **Integrações** → **Google Analytics** → Ativar. Depois rode `flutterfire configure` de novo, para a web receber o `measurementId`.
+4. **Crashlytics:** no menu **Crashlytics**, clique em **Ativar**.
+5. **Administrador:**
+   - em Authentication → Adicionar usuário;
+   - copie o UID;
+   - em Firestore, crie a coleção `admins` com um documento cujo ID é esse UID e com o campo `nome`.
+
+   O administrador precisa **confirmar o e-mail**. O app mostra essa tela, e as regras do servidor exigem a confirmação.
+6. **Regras e índices:**
+   ```
+   firebase deploy --only firestore
    ```
 
-## 2. Criar o projeto no Firebase
+## Rodar
 
-1. Acesse https://console.firebase.google.com e clique em **Adicionar projeto** (ex.: `gella-show`). O plano gratuito (Spark) é suficiente.
-2. **Authentication → Começar → Método de login → E-mail/senha → Ativar.**
-3. **Firestore Database → Criar banco de dados** → modo produção → região `southamerica-east1 (São Paulo)`.
-
-## 3. Preparar o projeto Flutter
-
-Dentro desta pasta:
-
-```bash
-# gera as pastas android/ e web/ (não apaga o código que já está em lib/)
-flutter create . --org br.com.gellashow --project-name gella_show --platforms android,web
-
-flutter pub get
-
-# conecta ao seu projeto Firebase (escolha android e web);
-# isso substitui lib/firebase_options.dart
-flutterfire configure
-
-# ícone do app (coração da logo)
-dart run flutter_launcher_icons
+```
+flutter run -d chrome            # web
+flutter run                      # Android
+flutter build apk --release      # APK
+flutter build web --release      # site (Vercel faz isso sozinha a cada push)
 ```
 
-Ajustes manuais depois do `flutter create`:
+## Testes
 
-- `android/app/build.gradle` (ou `build.gradle.kts`): em `defaultConfig`, use `minSdk = 23` (exigência do Firebase Auth).
-- `android/app/src/main/AndroidManifest.xml`: troque `android:label="gella_show"` por `android:label="Gella Show"`.
-- `web/index.html` e `web/manifest.json`: troque o título `gella_show` por `Gella Show`.
+| Tipo | Onde | Como rodar |
+|---|---|---|
+| Unidade (regras de negócio e ViewModels) | `test/unidade/` | `flutter test test/unidade` |
+| Widget (telas, estados, acessibilidade) | `test/widget/` | `flutter test test/widget` |
+| Integração (app inteiro com fakes) | `integration_test/` | `flutter test integration_test` (com celular/emulador conectado) |
+| Regras de segurança (permitido/negado por coleção e perfil) | `testes_regras/` | `cd testes_regras`, depois `npm install` e `npm test` (precisa de **Java 11+**) |
+| Carga | `carga/` | `firebase emulators:start --only firestore --project demo-gella-show` e, em outro terminal, `k6 run carga/teste_carga.js` |
 
-> Se o `flutter pub get` reclamar de versão de algum pacote, rode:
-> `flutter pub upgrade --major-versions`
+Para gerar a cobertura de testes: `flutter test --coverage`. O resultado fica em `coverage/lcov.info`.
 
-## 4. Publicar as regras de segurança
+## Regras de negócio principais
 
-```bash
-firebase use --add          # escolha o projeto gella-show
-firebase deploy --only firestore:rules
-```
+- **Ciclo de vida da venda:** `aberta → parcial → quitada`.
+  - O pagamento só **avança** o estado; o estorno (excluir o pagamento) só **volta**.
+  - Venda com pagamento **não pode** ser editada nem excluída.
+  - Essas regras ficam no domínio (`CicloVenda`) e também no servidor (`statusValido` nas regras).
+- **Pagamento por unidade:** baixa nas vendas **mais antigas primeiro**.
+- **Estoque:** nunca fica negativo (validado no app e nas regras). A venda baixa o estoque e a exclusão devolve.
+- **Preço:** cada venda guarda o preço do dia, então mudar o preço não altera dívidas antigas.
+- **Funcionário desativado:** não entra no app e não recebe vendas.
 
-(Ou copie o conteúdo de `firestore.rules` em **Firestore → Regras** no console e clique em Publicar.)
+## Offline
 
-## 5. Criar o administrador
+- O Firestore guarda os dados no aparelho, com cache ilimitado.
+- Sem internet, o app abre e mostra os dados salvos, com a faixa **"Sem conexão"**.
+- Vendas e pagamentos feitos offline ficam numa fila, com a faixa **"aguardando envio"**, e são enviados sozinhos quando a conexão volta.
 
-1. Console → **Authentication → Usuários → Adicionar usuário**: coloque o e-mail e a senha do admin.
-2. Copie o **UID** do usuário criado.
-3. Console → **Firestore → Iniciar coleção** com o nome `admins`. **ID do documento = o UID copiado**, com um campo `nome` (string) com o nome da dona.
+## Privacidade (LGPD)
 
-Pronto: ao entrar como administrador pela primeira vez, o app cadastra sozinho os 11 produtos do cardápio (com estoque zero).
+- A política de privacidade está dentro do app.
+- No primeiro acesso, o usuário precisa aceitar a política. Estatísticas e relatórios de falhas são **opcionais** e começam **desligados**.
+- O consentimento fica registrado com data e hora do servidor (`consentimentos/{uid}`) e pode ser revogado em Configurações.
+- O funcionário pode **excluir a conta e os dados** pelo app quando não houver dívida.
 
-## 6. Rodar e publicar
+## Registro de atividades
 
-```bash
-flutter run -d chrome            # testar na web
-flutter run                      # testar no celular Android conectado
-
-flutter build apk --release      # gera build/app/outputs/flutter-apk/app-release.apk
-flutter build web --release
-firebase deploy --only hosting   # publica em https://SEU-PROJETO.web.app
-```
-
-O APK pode ser enviado pelo WhatsApp para os funcionários instalarem. Para o dashboard, a versão web abre em qualquer computador.
-
----
-
-## Como usar (admin)
-
-1. **Produtos → Entrada**: lance os picolés que chegaram. A saída é automática a cada venda.
-2. **Funcionários → Novo funcionário**: nome + telefone. O telefone vira o PIN de acesso.
-3. **Vendas → Nova venda**: escolha o funcionário e as quantidades. O app não deixa vender mais do que tem no estoque.
-4. **Pagamentos → Registrar pagamento**: escolha o funcionário e quantas unidades de cada produto ele está pagando. A baixa começa pelas compras mais antigas.
-5. **Corrigir erros**: toque numa venda ou num pagamento para editar ou excluir.
-   - Excluir uma venda devolve os picolés ao estoque.
-   - Venda com pagamento não pode ser editada nem excluída. Exclua o pagamento primeiro.
-   - Excluir um pagamento faz as unidades voltarem a ficar devidas.
-6. **Produtos → Ajustar estoque**: depois de uma contagem, coloca o número real.
-7. **Mudar preço**: vale só para as próximas vendas. As dívidas antigas mantêm o preço do dia.
-
-## Como funciona por dentro
-
-| Coleção | O que guarda |
-|---|---|
-| `admins/{uid}` | quem é administrador |
-| `acessos/{telefone}` | liga o PIN de acesso à conta do funcionário |
-| `funcionarios/{uid}` | nome, telefone e totais (comprado, pago, saldo, unidades pendentes) |
-| `produtos/{id}` | nome, categoria, preço (em centavos), estoque |
-| `vendas/{id}` | itens com quantidade, preço do dia e quantidade já paga |
-| `pagamentos/{id}` | quais unidades de quais vendas foram pagas |
-| `movimentacoes_estoque/{id}` | histórico de entradas, vendas, estornos e ajustes |
-
-- Valores em **centavos** (número inteiro) para não ter erro de arredondamento.
-- Toda venda e todo pagamento são gravados numa **transação**: estoque, venda e conta do funcionário mudam juntos ou não mudam.
-- Cada funcionário tem uma conta interna no Firebase Auth (e-mail `f...@gellashow.app`, senha derivada do telefone). Ninguém precisa saber disso: ele só digita o PIN.
-
-### Sobre a segurança do PIN
-
-Como combinado, o PIN de acesso é o telefone. Quem souber o telefone de um colega consegue ver a conta dele. As regras do banco garantem que cada funcionário só enxerga os próprios dados e que ninguém consegue listar os telefones cadastrados. Se um dia quiserem mais segurança, dá para trocar por um PIN próprio de 6 dígitos sem mudar o resto do app.
+- Coleção `atividades`. Guarda login, logout, cadastros, edições, exclusões, vendas, pagamentos, estoque e consentimento.
+- Cada registro tem data e hora do servidor, usuário, ação e entidade.
+- As regras impedem **qualquer** alteração ou exclusão.
+- O admin consulta pelo ícone de relógio na barra superior.

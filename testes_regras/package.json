@@ -1,0 +1,13 @@
+{
+  "name": "gella-show-testes-regras",
+  "private": true,
+  "description": "Testes das regras de segurança do Firestore no emulador",
+  "scripts": {
+    "test": "firebase emulators:exec --only firestore --project demo-gella-show \"mocha --timeout 20000 regras.test.js\""
+  },
+  "devDependencies": {
+    "@firebase/rules-unit-testing": "^4.0.0",
+    "firebase": "^11.0.0",
+    "mocha": "^10.0.0"
+  }
+}

@@ -52,3 +52,6 @@ app.*.map.json
 .vercel/
 .env*
 firebase_antigo.json
+/flutter/
+node_modules/
+*-debug.log
